@@ -101,6 +101,39 @@ header h1 { margin: 0; font-size: 22px; }
 .canvas-wrap.small { max-height: 340px; }
 .canvas-wrap.small img { max-width: 100%; image-rendering: pixelated; display: block; }
 
+/* 底图叠加层：与底图同尺寸叠放，用于圈试配选区/分色线/试色点 */
+#composite-wrap { position: relative; }
+#composite-wrap img {
+  width: 100%;
+  height: auto;
+  image-rendering: pixelated;
+  display: block;
+}
+#composite-overlay {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 8px;
+  height: auto;
+  cursor: crosshair;
+  image-rendering: pixelated;
+}
+.btn.danger { border-color: var(--err); color: var(--err); }
+.btn.danger:hover { background: #fdeceb; }
+
+#trial-canvas { image-rendering: pixelated; display: block; }
+.legend {
+  display: flex; flex-wrap: wrap; gap: 10px;
+  margin-top: 10px; font-size: 12px; color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 4px; }
+.sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; border: 1px solid #888; }
+.sw.real { background: #9a9a9a; border-color: #d2d2d2; }
+.sw.trial { background: #ff8c00; }
+.sw.estimate { background: #777; border-color: #1f6feb; }
+.sw.missing { background: #301e22; border-color: #dc3c3c; }
+.sw.line { background: #00c9c9; border-color: #00c9c9; height: 4px; align-self: center; }
+
 table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
 th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); }
 th { color: var(--muted); font-weight: 600; }

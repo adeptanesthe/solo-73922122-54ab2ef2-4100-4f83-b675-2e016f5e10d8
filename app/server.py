@@ -20,7 +20,7 @@ from flask import (
 )
 from PIL import Image
 
-from . import core
+from . import core, trial
 from .core import (
     CalibrationConflictError,
     MAX_IMAGES,
@@ -80,8 +80,29 @@ class Job:
         # Boxes behind the current offsets / composite, for incremental recompute.
         self.committed_boxes: list = []
         self.message = ""
+        # ---- 灰度试配小样（只作用于小样，不修改正式底图）----
+        self.trial_region = None
+        self.trial_line = None
+        self.trial_points: list = []
+        self.trial_result: dict | None = None
 
     # ---------- persistence ----------
+    def trial_snapshot(self) -> tuple:
+        """试配状态快照，用于合成冲突时整体回滚。"""
+        return (
+            None if self.trial_region is None else tuple(self.trial_region),
+            None if self.trial_line is None else dict(self.trial_line),
+            [dict(p) for p in self.trial_points],
+            None if self.trial_result is None else json.loads(json.dumps(self.trial_result)),
+        )
+
+    def restore_trial(self, snap: tuple) -> None:
+        region, line, points, result = snap
+        self.trial_region = None if region is None else list(region)
+        self.trial_line = line
+        self.trial_points = points
+        self.trial_result = result
+
     def to_state(self) -> dict:
         return {
             "id": self.id,
@@ -99,6 +120,10 @@ class Job:
             ],
             "has_composite": self.composite_arr is not None,
             "message": self.message,
+            "trial_region": self.trial_region,
+            "trial_line": self.trial_line,
+            "trial_points": [dict(p) for p in self.trial_points],
+            "trial_result": self.trial_result,
         }
 
 
@@ -195,7 +220,48 @@ def _recompute(job: Job, *, boxes_before: list | None) -> dict:
         f"{len(edges)} 条约束，{n_reachable}/{n} 张图可用"
         + (f"，{n_disabled} 张无法连通基准已停用" if n_disabled else "")
     )
+    refresh_trial_after_composite(job)
     return {"mode": mode, "edges": len(edges)}
+
+
+def refresh_trial_after_composite(job: "Job") -> dict | None:
+    """底图成功更新后重做小样。
+
+    先删掉落在已恢复实拍值位置上的试色点；选区整体不再有效（超出新图等，
+    实际不会发生，尺寸不变）时清空试配。没有选区则什么都不做。
+    """
+    if job.composite_arr is None or job.trial_region is None:
+        return None
+    h, w = job.h, job.w
+    try:
+        region = trial.normalize_trial_region(job.trial_region, w, h)
+    except ValidationError:
+        job.trial_region = None
+        job.trial_line = None
+        job.trial_points = []
+        job.trial_result = None
+        return None
+    job.trial_region = region
+    try:
+        job.trial_line = trial.normalize_trial_line(job.trial_line, region)
+        before = len(job.trial_points)
+        job.trial_points = trial.filter_live_trial_points(job.trial_points, job.missing)
+        dropped = before - len(job.trial_points)
+        job.trial_points = trial.normalize_trial_points(
+            job.trial_points, region, job.missing
+        )
+        job.trial_result = trial.solve_trial(
+            job.composite_arr, job.missing, region,
+            line=job.trial_line, trial_points=job.trial_points,
+        )
+    except ValidationError:
+        # 选区/分色线在新底图上失效：保留选区草稿，清空无法求解的部分。
+        job.trial_line = None
+        job.trial_points = []
+        job.trial_result = None
+        return None
+    job.trial_result["dropped_points"] = dropped
+    return job.trial_result
 
 
 def _public_state(job: Job) -> dict:
@@ -246,6 +312,11 @@ def upload_images(job_id):
         job.composite_arr = None
         job.missing = None
         job.counts = None
+        # 换照片：清空虚线试色与小样。
+        job.trial_region = None
+        job.trial_line = None
+        job.trial_points = []
+        job.trial_result = None
         job.message = "图片已上传，请先圈定共用校准区"
         for old in job.img_dir.glob("*.png"):
             old.unlink()
@@ -285,6 +356,11 @@ def load_samples(job_id):
         job.composite_arr = None
         job.missing = None
         job.counts = None
+        # 换照片：清空试色。
+        job.trial_region = None
+        job.trial_line = None
+        job.trial_points = []
+        job.trial_result = None
         job.message = "已载入示例照片，可直接点“应用标注并合成”或自行调整框"
         for old in job.img_dir.glob("*.png"):
             old.unlink()
@@ -318,6 +394,7 @@ def update_annotation(job_id):
         prev_comp = None if job.composite_arr is None else job.composite_arr.copy()
         prev_missing = None if job.missing is None else job.missing.copy()
         prev_counts = None if job.counts is None else job.counts.copy()
+        prev_trial = job.trial_snapshot()
 
         try:
             if "calib" in payload:
@@ -344,6 +421,8 @@ def update_annotation(job_id):
             job.composite_arr = prev_comp
             job.missing = prev_missing
             job.counts = prev_counts
+            # 合成失败：沿用原小样。
+            job.restore_trial(prev_trial)
             job.message = f"约束冲突，已保留上次标注与底图：{exc}"
             return jsonify(
                 {"ok": False, "conflict": True, "error": str(exc),
@@ -369,6 +448,7 @@ def recompute(job_id):
         prev_counts = None if job.counts is None else job.counts.copy()
         prev_calib = job.calib
         prev_draft_boxes = list(job.boxes)
+        prev_trial = job.trial_snapshot()
         try:
             # boxes_before=None forces a full (non-incremental) recompute.
             info = _recompute(job, boxes_before=None)
@@ -382,6 +462,8 @@ def recompute(job_id):
             job.committed_boxes = prev_committed
             job.calib = prev_calib
             job.boxes = prev_draft_boxes
+            # 合成失败：沿用原小样。
+            job.restore_trial(prev_trial)
             job.message = f"约束冲突，已保留上次标注与底图：{exc}"
             return jsonify(
                 {"ok": False, "conflict": True, "error": str(exc),
@@ -420,6 +502,58 @@ def get_composite_overlay(job_id):
         base = job.composite_arr
         rgb = np.stack([base, base, base], axis=-1).copy()
         rgb[job.missing] = [220, 30, 30]
+        buf = io.BytesIO()
+        Image.fromarray(rgb, mode="RGB").save(buf, format="PNG")
+        buf.seek(0)
+    return send_file(buf, mimetype="image/png")
+
+
+# ---------------------------------------------------------------- 灰度试配
+@app.route("/api/jobs/<job_id>/trial", methods=["POST"])
+def submit_trial(job_id):
+    """提交选区/分色线/试色点并求解小样；正式底图保持不变。"""
+    job = store.get(job_id)
+    payload = request.get_json(force=True, silent=True) or {}
+    with job.lock:
+        if job.composite_arr is None or job.missing is None:
+            raise ValidationError("请先应用标注并合成底图，再做灰度试配")
+        h, w = job.h, job.w
+        region = trial.normalize_trial_region(payload.get("region"), w, h)
+        if region is None:
+            raise ValidationError("请先圈定试配选区（宽、高均 ≤ 32 像素）")
+        line = trial.normalize_trial_line(payload.get("line"), region)
+        points = trial.normalize_trial_points(payload.get("points", []), region, job.missing)
+        result = trial.solve_trial(
+            job.composite_arr, job.missing, region,
+            line=line, trial_points=points,
+        )
+        job.trial_region = region
+        job.trial_line = line
+        job.trial_points = points
+        job.trial_result = result
+    return jsonify({"ok": True, "state": _public_state(job)})
+
+
+@app.route("/api/jobs/<job_id>/trial", methods=["DELETE"])
+def clear_trial(job_id):
+    """清空试色点、分色线、选区与小样。"""
+    job = store.get(job_id)
+    with job.lock:
+        job.trial_region = None
+        job.trial_line = None
+        job.trial_points = []
+        job.trial_result = None
+    return jsonify({"ok": True, "state": _public_state(job)})
+
+
+@app.route("/api/jobs/<job_id>/trial-sample.png")
+def get_trial_sample(job_id):
+    """区分实拍/试填/估算/待补拍四类像素的 RGB 小样。"""
+    job = store.get(job_id)
+    with job.lock:
+        if job.trial_result is None:
+            abort(404, description="尚无灰度试配小样，请先圈定选区并求解")
+        rgb = trial.render_trial_png(job.trial_result)
         buf = io.BytesIO()
         Image.fromarray(rgb, mode="RGB").save(buf, format="PNG")
         buf.seek(0)

@@ -63,14 +63,56 @@
       <div class="panel">
         <h2>合成底图</h2>
         <div id="composite-meta" class="hint">尚未合成</div>
-        <div class="canvas-wrap small">
+        <div class="canvas-wrap small" id="composite-wrap">
           <img id="composite-img" alt="合成底图" hidden />
+          <canvas id="composite-overlay" hidden></canvas>
         </div>
         <div class="row">
           <label class="chk"><input type="checkbox" id="toggle-overlay" /> 红色标出待补拍区</label>
         </div>
         <div class="row">
           <button class="btn" id="download-png" type="button" disabled>下载底图 PNG</button>
+        </div>
+      </div>
+
+      <div class="panel" id="trial-panel">
+        <h2>灰度试配小样</h2>
+        <div class="hint" id="trial-hint">底图合成后，可在底图上圈一个宽、高均 ≤ 32 像素的试配选区</div>
+        <div class="row tools">
+          <div class="tool-group" role="group" aria-label="试配绘制模式">
+            <label><input type="radio" name="trial-mode" value="region" checked /> 圈选区</label>
+            <label><input type="radio" name="trial-mode" value="line" /> 画分色线</label>
+            <label><input type="radio" name="trial-mode" value="point" /> 填试色点</label>
+          </div>
+        </div>
+        <div class="row">
+          <label class="chk">试色灰度
+            <input type="number" id="trial-gray" min="0" max="255" step="1" value="128" style="width: 72px" />
+          </label>
+          <label class="chk">分色线方向
+            <select id="trial-line-orient">
+              <option value="v">纵向（贯穿上下）</option>
+              <option value="h">横向（贯穿左右）</option>
+            </select>
+          </label>
+          <button class="btn" id="trial-clear-line" type="button">清除分色线</button>
+          <button class="btn" id="trial-clear-points" type="button">清除试色点</button>
+          <button class="btn danger" id="trial-clear-all" type="button">清空试配</button>
+        </div>
+        <div class="row">
+          <button class="btn primary" id="trial-solve" type="button" disabled>求解小样</button>
+          <button class="btn" id="trial-download" type="button" disabled>下载小样 PNG</button>
+        </div>
+        <div id="trial-status" class="hint"></div>
+        <div class="canvas-wrap small">
+          <canvas id="trial-canvas"></canvas>
+        </div>
+        <div class="legend">
+          <span><i class="sw real"></i>实拍定值</span>
+          <span><i class="sw trial"></i>试填灰度</span>
+          <span><i class="sw estimate"></i>四邻均值估算</span>
+          <span><i class="sw missing"></i>仍待补拍</span>
+          <span><i class="sw line"></i>分色线</span>
         </div>
       </div>
     </aside>
